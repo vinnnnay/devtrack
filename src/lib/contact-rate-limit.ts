@@ -1,4 +1,5 @@
 import { NextRequest } from "next/server";
+import { getClientIp } from "@/lib/rate-limit";
 
 const WINDOW_MS = 60 * 60 * 1000; // 1 hour
 const CONTACT_LIMIT = 3;
@@ -43,10 +44,14 @@ export function checkContactRateLimit(ip: string): ContactRateLimitResult {
 }
 
 export function getContactClientIp(req: NextRequest): string {
-  return (
-    (req as any).ip ??
-    req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ??
-    req.headers.get("x-real-ip") ??
-    "unknown"
-  );
+  // Some runtimes expose the edge-provided address as `req.ip`; it cannot be
+  // spoofed by the client, so prefer it when present.
+  const platformIp = (req as { ip?: unknown }).ip;
+  if (typeof platformIp === "string" && platformIp.trim()) {
+    return platformIp.trim();
+  }
+
+  // Fall back to the shared trusted-proxy policy instead of reading
+  // x-forwarded-for directly, which a client can set to any value.
+  return getClientIp(req);
 }

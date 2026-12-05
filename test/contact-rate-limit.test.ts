@@ -1,21 +1,34 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
-import { checkContactRateLimit, getContactClientIp, contactBuckets } from "../src/lib/contact-rate-limit";
+import {
+  checkContactRateLimit,
+  getContactClientIp,
+  contactBuckets,
+} from "../src/lib/contact-rate-limit";
 import { NextRequest } from "next/server";
 
 describe("contact-rate-limit", () => {
+  const originalTrustedProxy = process.env.TRUSTED_PROXY;
+  const originalVercel = process.env.VERCEL;
+
   beforeEach(() => {
     vi.useFakeTimers();
     contactBuckets.clear();
+    delete process.env.TRUSTED_PROXY;
+    delete process.env.VERCEL;
   });
 
   afterEach(() => {
     vi.useRealTimers();
+    if (originalTrustedProxy === undefined) delete process.env.TRUSTED_PROXY;
+    else process.env.TRUSTED_PROXY = originalTrustedProxy;
+    if (originalVercel === undefined) delete process.env.VERCEL;
+    else process.env.VERCEL = originalVercel;
   });
 
   describe("checkContactRateLimit", () => {
     it("verify 3 requests per hour limit per IP", () => {
       const ip = "1.2.3.4";
-      
+
       // First request
       const r1 = checkContactRateLimit(ip);
       expect(r1.allowed).toBe(true);
@@ -40,7 +53,7 @@ describe("contact-rate-limit", () => {
     it("verify reset time is calculated correctly (1 hour window)", () => {
       const ip = "3.4.5.6";
       vi.setSystemTime(new Date(1000 * 1000)); // Set system time to 1000 seconds past epoch
-      
+
       const result = checkContactRateLimit(ip);
       // Window is 1 hour (3600s), so reset time should be exactly 1000 + 3600 = 4600s
       expect(result.reset).toBe(4600);
@@ -48,12 +61,12 @@ describe("contact-rate-limit", () => {
 
     it("verify rate limit resets after window expires", () => {
       const ip = "5.6.7.8";
-      
+
       // Exhaust 3 requests
       checkContactRateLimit(ip);
       checkContactRateLimit(ip);
       checkContactRateLimit(ip);
-      
+
       const rBlocked = checkContactRateLimit(ip);
       expect(rBlocked.allowed).toBe(false);
 
@@ -86,7 +99,8 @@ describe("contact-rate-limit", () => {
   });
 
   describe("getContactClientIp", () => {
-    it("verify x-forwarded-for header parsing", () => {
+    it("parses x-forwarded-for behind a trusted Vercel proxy", () => {
+      process.env.TRUSTED_PROXY = "vercel";
       const req = {
         headers: new Headers({
           "x-forwarded-for": "192.168.1.1, 10.0.0.1",
@@ -96,7 +110,19 @@ describe("contact-rate-limit", () => {
       expect(getContactClientIp(req)).toBe("192.168.1.1");
     });
 
-    it("verify x-real-ip header handling", () => {
+    it("ignores a spoofed x-forwarded-for when no proxy is trusted", () => {
+      const req = {
+        headers: new Headers({
+          "x-forwarded-for": "203.0.113.7",
+          "x-real-ip": "198.51.100.9",
+        }),
+      } as unknown as NextRequest;
+
+      expect(getContactClientIp(req)).toBe("unknown");
+    });
+
+    it("uses x-real-ip from a trusted proxy", () => {
+      process.env.TRUSTED_PROXY = "vercel";
       const req = {
         headers: new Headers({
           "x-real-ip": "10.0.0.2",
@@ -106,7 +132,7 @@ describe("contact-rate-limit", () => {
       expect(getContactClientIp(req)).toBe("10.0.0.2");
     });
 
-    it("verify fallback to 'unknown' when no IP available", () => {
+    it("falls back to 'unknown' when no IP is available", () => {
       const req = {
         headers: new Headers(),
       } as unknown as NextRequest;
@@ -114,7 +140,7 @@ describe("contact-rate-limit", () => {
       expect(getContactClientIp(req)).toBe("unknown");
     });
 
-    it("verify req.ip is used if present", () => {
+    it("prefers req.ip when the runtime provides it", () => {
       const req = {
         ip: "172.16.0.1",
         headers: new Headers(),
